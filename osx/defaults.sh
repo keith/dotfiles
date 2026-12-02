@@ -176,6 +176,9 @@ sudo pmset -a lessbright 0
 # Disable smart wake for specific apps
 sudo pmset -a powernap 0
 
+# Disable hard disk sleep
+sudo pmset -a disksleep 0
+
 
 #
 # Keyboard
