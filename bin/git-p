@@ -1,0 +1,518 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.9"
+# dependencies = ["unidiff==1.0.1"]
+# ///
+
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, replace
+from io import BytesIO
+
+from unidiff import PatchSet, UnidiffParseError
+
+
+FILE_HEADER = re.compile(rb'diff --git (?:"a/(.*)" "b/\1"|a/(.*) b/\2)\n')
+FILE_CHANGE = (b"old mode ", b"deleted file mode ")
+
+
+@dataclass(frozen=True)
+class FilePatch:
+    path: bytes
+    header: bytes
+    whole: bool
+
+
+@dataclass(eq=False)
+class Change:
+    file: FilePatch
+    rows: list[bytes]
+    old: int = 0  # Number of lines before the hunk in the original index.
+    new: int = 0  # Number of lines before the hunk in the original worktree.
+    old_count: int = 0
+    new_count: int = 0
+    heading: bytes = b""
+    skipped: bool = False
+    action: str = ""
+
+    def render(self, old, new):
+        if self.file.whole:
+            return self.file.header
+        old_start = old + (self.old_count != 0)
+        new_start = new + (self.new_count != 0)
+        header = f"@@ -{old_start},{self.old_count} +{new_start},{self.new_count} @@"
+        return (
+            self.file.header
+            + header.encode()
+            + self.heading
+            + b"\n"
+            + b"".join(self.rows)
+        )
+
+    def split(self):
+        if self.file.whole:
+            return [self]
+        positions = [(self.old, self.new)]
+        parts = []
+        start = 0
+        gap = None
+        seen_change = False
+
+        def append_part(end):
+            old, new = positions[start]
+            old_end, new_end = positions[end]
+            parts.append(
+                replace(
+                    self,
+                    rows=self.rows[start:end],
+                    old=old,
+                    new=new,
+                    old_count=old_end - old,
+                    new_count=new_end - new,
+                )
+            )
+
+        for index, row in enumerate(self.rows):
+            kind = row[:1]
+            if kind == b" ":
+                if seen_change and gap is None:
+                    gap = index
+            else:
+                seen_change = True
+                if gap is not None:
+                    append_part(index)
+                    start = gap  # Keep the intervening context on both sides.
+                    gap = None
+            old, new = positions[-1]
+            positions.append((old + (kind != b"+"), new + (kind != b"-")))
+        append_part(len(self.rows))
+        return parts
+
+
+def file_patches(patch):
+    for data in re.split(rb"(?m)(?=^diff --git )", patch):
+        if data:
+            yield data
+
+
+def parse_patch(patch):
+    changes = []
+    for data in file_patches(patch):
+        header, separator, hunks = data.partition(b"\n@@ -")
+        file_header = header.partition(b"\n")[0] + b"\n"
+        match = FILE_HEADER.fullmatch(file_header)
+        if match is None:
+            raise ValueError("could not parse a file header")
+        path = match[1] if match[1] is not None else match[2]
+        lines = header.split(b"\n")
+        if any(
+            line.startswith((b"Binary files ", b"GIT binary patch")) for line in lines
+        ):
+            print(f"Skipping binary change in {display(path)}", file=sys.stderr)
+            continue
+        if not separator or any(line.startswith(FILE_CHANGE) for line in lines):
+            changes.append(Change(FilePatch(path, data, whole=True), []))
+            continue
+        # The blob IDs describe the original full diff. Omit them from partial patches.
+        header = (
+            b"\n".join(line for line in lines if not line.startswith(b"index ")) + b"\n"
+        )
+        file = FilePatch(path, header, whole=False)
+        # Keep Git's original path quoting in the header we pass back to git apply.
+        # Latin-1 round-trips arbitrary file bytes without changing line endings.
+        patch = BytesIO(b"--- a/file\n+++ b/file" + separator + hunks)
+        try:
+            (parsed_file,) = PatchSet(patch, encoding="latin-1")
+        except (UnidiffParseError, ValueError) as error:
+            raise ValueError(
+                f"could not parse patch for {display(path)}: {error}"
+            ) from error
+        for hunk in parsed_file:
+            rows = []
+            for line in hunk:
+                row = str(line).encode("latin-1")
+                if line.line_type == "\\":
+                    rows[-1] += row
+                else:
+                    rows.append(row)
+            changes.append(
+                Change(
+                    file,
+                    rows,
+                    hunk.source_start - (hunk.source_length != 0),
+                    hunk.target_start - (hunk.target_length != 0),
+                    hunk.source_length,
+                    hunk.target_length,
+                    b" " + hunk.section_header.encode("latin-1")
+                    if hunk.section_header
+                    else b"",
+                )
+            )
+    return changes
+
+
+def display(data):
+    text = data.decode("utf-8", errors="backslashreplace")
+    return re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", lambda m: ascii(m[0])[1:-1], text)
+
+
+def backup(root, path, patch):
+    def slug(value, limit):
+        return re.sub(rb"[^a-zA-Z0-9._-]", b"_", value)[-limit:].decode()
+
+    fingerprint = hashlib.sha256(os.fsencode(root) + b"\0" + path).hexdigest()[:12]
+    prefix = f"git-p-{slug(os.fsencode(os.path.basename(root)), 40)}-{slug(path, 80)}-{fingerprint}-"
+    with tempfile.NamedTemporaryFile(
+        prefix=prefix, suffix=".patch", dir="/tmp", delete=False
+    ) as out:
+        out.write(patch)
+        out.flush()
+        os.fsync(out.fileno())
+    return out.name
+
+
+def capture(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def git_color(key, default):
+    return capture("config", "--get-color", key, default).decode("ascii")
+
+
+def paint(text, color):
+    return f"{color}{text}\x1b[m" if color and text else text
+
+
+class DiffDisplay:
+    def __init__(self):
+        self.colors = {}
+        self.filter = b""
+        tty = "true" if sys.stdout.isatty() else "false"
+        self.prompt_color = (
+            git_color("color.interactive.prompt", "bold blue")
+            if capture("config", "--get-colorbool", "color.interactive", tty)
+            == b"true\n"
+            else ""
+        )
+        if capture("config", "--get-colorbool", "color.diff", tty) != b"true\n":
+            return
+        defaults = {
+            "meta": "bold",
+            "frag": "cyan",
+            "func": "normal",
+            "old": "red",
+            "new": "green",
+            "context": "normal",
+        }
+        self.colors = {
+            name: git_color(f"color.diff.{name}", default)
+            for name, default in defaults.items()
+        }
+        result = subprocess.run(
+            ["git", "config", "--null", "--get", "interactive.diffFilter"],
+            stdout=subprocess.PIPE,
+        )
+        if result.returncode != 1:
+            result.check_returncode()
+            self.filter = result.stdout.removesuffix(b"\0")
+
+    def style(self, text, kind):
+        return paint(text, self.colors[kind])
+
+    def render(self, patch):
+        text = display(patch)
+        if not self.colors:
+            return text
+
+        lines = []
+        in_hunk = False
+        for line in text.split("\n"):
+            if line.startswith("@@ "):
+                in_hunk = True
+                ranges, end, heading = line.partition(" @@")
+                lines.append(
+                    self.style(ranges + end, "frag") + self.style(heading, "func")
+                )
+            elif not in_hunk:
+                lines.append(self.style(line, "meta"))
+            elif line.startswith("+"):
+                # Git colors the addition marker separately from the added text.
+                lines.append(self.style("+", "new") + self.style(line[1:], "new"))
+            else:
+                kind = "old" if line.startswith("-") else "context"
+                lines.append(self.style(line, kind))
+        colored = "\n".join(lines)
+        if self.filter:
+            try:
+                result = subprocess.run(
+                    self.filter,
+                    shell=True,
+                    input=colored.encode(),
+                    stdout=subprocess.PIPE,
+                    check=True,
+                )
+                return result.stdout.decode("utf-8", errors="backslashreplace")
+            except (OSError, subprocess.CalledProcessError):
+                print(
+                    "git-p: interactive.diffFilter failed. Showing Git colors.",
+                    file=sys.stderr,
+                )
+                self.filter = b""
+        return colored
+
+
+class Session:
+    def __init__(self, pathspec):
+        self.root = os.fsdecode(capture("rev-parse", "--show-toplevel")[:-1])
+        self.env = dict(
+            os.environ,
+            GIT_DIR=os.fsdecode(capture("rev-parse", "--absolute-git-dir")[:-1]),
+            GIT_WORK_TREE=self.root,
+            GIT_INDEX_FILE=os.fsdecode(
+                capture("rev-parse", "--path-format=absolute", "--git-path", "index")[
+                    :-1
+                ]
+            ),
+        )
+        self.pathspec = pathspec
+        self.snapshot = self.read_state()
+        self.changes = parse_patch(self.snapshot[0])
+        self.history = []
+        self.skipped = []
+
+    def read_state(self):
+        return (
+            capture(
+                "-c",
+                "diff.suppressBlankEmpty=false",
+                "diff-files",
+                "--patch",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-relative",
+                "--no-renames",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--ignore-submodules=all",
+                "--ita-invisible-in-index",
+                "--diff-filter=DM",
+                "--full-index",
+                "--unified=3",
+                "--inter-hunk-context=0",
+                "--",
+                *self.pathspec,
+            ),
+            capture("ls-files", "--stage", "--full-name", "-z", "--", *self.pathspec),
+        )
+
+    def apply(self, patch, *, cached, reverse, before_apply=None):
+        if self.read_state() != self.snapshot:
+            raise ValueError(
+                "index or working tree changed during the session. Run git p again."
+            )
+        args = [
+            "git",
+            "-c",
+            "apply.ignoreWhitespace=no",
+            "apply",
+            "--whitespace=nowarn",
+        ]
+        if cached:
+            args.append("--cached")
+        if reverse:
+            args.append("--reverse")
+        if before_apply is not None:
+            if subprocess.run(
+                [*args, "--check", "-"], input=patch, cwd=self.root, env=self.env
+            ).returncode:
+                return False
+            before_apply()
+        if subprocess.run(
+            [*args, "-"], input=patch, cwd=self.root, env=self.env
+        ).returncode:
+            return False
+        self.snapshot = self.read_state()
+        return True
+
+    def act(self, change, action):
+        cached = action == "a"
+        position = change.old if cached else change.new
+        # Only earlier actions on the same side can shift this hunk's position.
+        for earlier in self.changes:
+            if earlier is change:
+                break
+            if earlier.file is change.file and earlier.action == action:
+                delta = earlier.new_count - earlier.old_count
+                position += delta if cached else -delta
+
+        patch = change.render(position, position)
+
+        def save_backup():
+            print(f"Backup: {backup(self.root, change.file.path, patch)}", flush=True)
+
+        if self.apply(
+            patch,
+            cached=cached,
+            reverse=not cached,
+            before_apply=None if cached else save_backup,
+        ):
+            change.action = action
+            self.history.append((change, patch, [change]))
+            return True
+        return False
+
+    def stage_file(self, current, file_changes):
+        # Use the current index-to-worktree diff, including skipped hunks.
+        # Git has already combined any overlapping context from split hunks.
+        header = current.file.header.partition(b"\n")[0] + b"\n"
+        patch = next(
+            (
+                patch
+                for patch in file_patches(self.snapshot[0])
+                if patch.startswith(header)
+            ),
+            None,
+        )
+        if patch is None:
+            raise ValueError("could not find the current file in the patch")
+        if not self.apply(patch, cached=True, reverse=False):
+            return False
+        affected = [change for change in file_changes if not change.action]
+        for change in affected:
+            change.action = "a"
+        self.history.append((current, patch, affected))
+        return True
+
+    def undo(self):
+        if not self.history:
+            print("No action to undo.")
+            return None
+        change, patch, affected = self.history[-1]
+        cached = change.action == "a"
+        if not self.apply(patch, cached=cached, reverse=cached):
+            return None
+        self.history.pop()
+        for affected_change in affected:
+            affected_change.action = ""
+        return change
+
+    def next_change(self):
+        return next(
+            (
+                change
+                for change in self.changes
+                if not change.action and not change.skipped
+            ),
+            None,
+        )
+
+    def run(self):
+        if not self.changes:
+            print("No supported unstaged changes.")
+            return
+        diff_display = DiffDisplay()
+        current = self.next_change()
+        while current is not None:
+            print(
+                diff_display.render(current.render(current.old, current.new)),
+                end="",
+            )
+            file_changes = [
+                change for change in self.changes if change.file is current.file
+            ]
+            file_index = file_changes.index(current)
+            prompt = (
+                f"({file_index + 1}/{len(file_changes)}) Change "
+                "[y=stage,a=stage file,c=discard,s=split,n=skip,d=done,p=previous skip,u=undo,q=quit]? "
+            )
+
+            try:
+                action = input(paint(prompt, diff_display.prompt_color)).strip().lower()
+            except EOFError:
+                print()
+                return
+            if action == "q":
+                return
+            if action == "p":
+                previous = next(
+                    (change for change in reversed(self.skipped) if not change.action),
+                    None,
+                )
+                if previous is not None:
+                    self.skipped.remove(previous)
+                    current = previous
+                    current.skipped = False
+                else:
+                    print("No skipped change to revisit.")
+            elif action == "u":
+                undone = self.undo()
+                if undone is not None:
+                    current = undone
+            elif action == "a":
+                if self.stage_file(current, file_changes):
+                    current = self.next_change()
+            elif action in ("y", "c"):
+                if self.act(current, "a" if action == "y" else action):
+                    current = self.next_change()
+            elif action in ("n", "d"):
+                to_skip = file_changes[file_index:] if action == "d" else [current]
+                for change in to_skip:
+                    if not change.action and not change.skipped:
+                        change.skipped = True
+                        self.skipped.append(change)
+                current = self.next_change()
+            elif action == "s":
+                parts = current.split()
+                if len(parts) > 1:
+                    index = self.changes.index(current)
+                    self.changes[index : index + 1] = parts
+                    current = parts[0]
+                else:
+                    print("This change cannot be split further.")
+            else:
+                print("Choose one of the listed commands.")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Interactively stage or discard unstaged changes.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+Session keys (press Enter after each key)
+  y  Stage the current hunk in the index.
+  a  Stage the entire current file, including previously skipped hunks.
+  c  Save a patch under /tmp, then discard the current hunk from the worktree.
+  s  Split the current hunk at unchanged lines, where possible.
+  n  Skip the current hunk.
+  d  Skip the current hunk and all remaining hunks in this file.
+  p  Revisit the most recently skipped hunk.
+  u  Undo the most recent stage or discard in this session.
+  q  Quit and keep actions already taken.
+
+The session exits after the last pending hunk. To recover a saved discard,
+run git apply <patch> from the repository root.
+""",
+    )
+    parser.add_argument(
+        "pathspec", nargs="*", help="restrict the session to these paths"
+    )
+    args = parser.parse_args()
+    try:
+        Session(args.pathspec).run()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"git-p: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print(file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
