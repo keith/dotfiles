@@ -13,6 +13,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, replace
 from io import BytesIO
+from typing import Optional
 
 from unidiff import PatchSet, UnidiffParseError
 
@@ -40,6 +41,7 @@ class Change:
     skipped: bool = False
     action: str = ""
     applied_delta: int = 0
+    remainder_of: Optional["Change"] = None
 
     def render(self, old, new):
         if self.file.whole:
@@ -90,6 +92,18 @@ class Change:
             positions.append((old + (kind != b"+"), new + (kind != b"-")))
         append_part(len(self.rows))
         return parts
+
+    def changes_lines_in(self, old_range, new_range):
+        old, new = self.old, self.new
+        for row in self.rows:
+            kind = row[:1]
+            if (kind == b"-" and old in old_range) or (
+                kind == b"+" and new in new_range
+            ):
+                return True
+            old += kind != b"+"
+            new += kind != b"-"
+        return False
 
 
 def file_patches(patch):
@@ -338,7 +352,7 @@ class Session:
         self.snapshot = self.read_state()
         return True
 
-    def act(self, change, action, edited=None):
+    def position(self, change, action):
         cached = action == "a"
         position = change.old if cached else change.new
         # Only earlier actions on the same side can shift this hunk's position.
@@ -348,7 +362,11 @@ class Session:
             if earlier.file is change.file and earlier.action == action:
                 delta = earlier.applied_delta
                 position += delta if cached else -delta
+        return position
 
+    def act(self, change, action, edited=None):
+        cached = action == "a"
+        position = self.position(change, action)
         applied = change if edited is None else edited
         patch = applied.render(position, position)
 
@@ -367,6 +385,45 @@ class Session:
             return True
         return False
 
+    def add_remainders(self, change):
+        old = self.position(change, "a")
+        new = self.position(change, "c")
+        old_range = range(old, old + change.old_count + change.applied_delta)
+        new_range = range(new, new + change.new_count)
+        # Store fresh hunks in session coordinates so position() can account for
+        # actions taken before the remainder, including the edit itself.
+        old_shift = old - change.old + change.applied_delta
+        new_shift = new - change.new
+        header = change.file.header.partition(b"\n")[0] + b"\n"
+        remainders = []
+        for patch in file_patches(self.snapshot[0]):
+            if not patch.startswith(header):
+                continue
+            for hunk in parse_patch(patch):
+                # Git can join the remainder of a split hunk with its neighbors.
+                parts = hunk.split()
+                selected = [
+                    part
+                    for part in parts
+                    if part.changes_lines_in(old_range, new_range)
+                ]
+                if len(selected) == len(parts):
+                    selected = [hunk]
+                remainders.extend(
+                    replace(
+                        part,
+                        file=change.file,
+                        old=part.old - old_shift,
+                        new=part.new - new_shift,
+                        remainder_of=change,
+                    )
+                    for part in selected
+                )
+            break
+        index = self.changes.index(change) + 1
+        self.changes[index:index] = remainders
+        return remainders
+
     def edit(self, change):
         if change.file.whole:
             print("This change cannot be edited.")
@@ -378,7 +435,9 @@ class Session:
             with open(path, "wb") as draft:
                 draft.write(
                     b"# Manual hunk edit mode\n"
-                    + change.render_hunk(change.old, change.new)
+                    + change.render_hunk(
+                        self.position(change, "a"), self.position(change, "c")
+                    )
                     + b"# ---\n"
                     b"# To keep a line that would be removed, replace its '-' with a space.\n"
                     b"# To skip an added line, delete its '+' line.\n"
@@ -452,6 +511,12 @@ class Session:
         if not self.apply(patch, cached=cached, reverse=cached):
             return None
         self.history.pop()
+        self.changes[:] = [
+            pending for pending in self.changes if pending.remainder_of is not change
+        ]
+        self.skipped[:] = [
+            pending for pending in self.skipped if pending.remainder_of is not change
+        ]
         for affected_change in affected:
             affected_change.action = ""
             affected_change.applied_delta = 0
@@ -475,7 +540,11 @@ class Session:
         current = self.next_change()
         while current is not None:
             print(
-                diff_display.render(current.render(current.old, current.new)),
+                diff_display.render(
+                    current.render(
+                        self.position(current, "a"), self.position(current, "c")
+                    )
+                ),
                 end="",
             )
             file_changes = [
@@ -514,7 +583,8 @@ class Session:
                     current = self.next_change()
             elif action == "e":
                 if self.edit(current):
-                    current = self.next_change()
+                    remainders = self.add_remainders(current)
+                    current = remainders[0] if remainders else self.next_change()
             elif action in ("y", "c"):
                 if self.act(current, "a" if action == "y" else action):
                     current = self.next_change()
@@ -546,6 +616,7 @@ Session keys (press Enter after each key)
   y  Stage the current hunk in the index.
   a  Stage the entire current file, including previously skipped hunks.
   e  Edit the current hunk in Git's editor, then stage the edited patch.
+     Any remaining changes in the hunk are offered again.
   c  Save a patch under /tmp, then discard the current hunk from the worktree.
   s  Split the current hunk at unchanged lines, where possible.
   n  Skip the current hunk.
