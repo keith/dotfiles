@@ -39,20 +39,18 @@ class Change:
     heading: bytes = b""
     skipped: bool = False
     action: str = ""
+    applied_delta: int = 0
 
     def render(self, old, new):
         if self.file.whole:
             return self.file.header
+        return self.file.header + self.render_hunk(old, new)
+
+    def render_hunk(self, old, new):
         old_start = old + (self.old_count != 0)
         new_start = new + (self.new_count != 0)
         header = f"@@ -{old_start},{self.old_count} +{new_start},{self.new_count} @@"
-        return (
-            self.file.header
-            + header.encode()
-            + self.heading
-            + b"\n"
-            + b"".join(self.rows)
-        )
+        return header.encode() + self.heading + b"\n" + b"".join(self.rows)
 
     def split(self):
         if self.file.whole:
@@ -340,7 +338,7 @@ class Session:
         self.snapshot = self.read_state()
         return True
 
-    def act(self, change, action):
+    def act(self, change, action, edited=None):
         cached = action == "a"
         position = change.old if cached else change.new
         # Only earlier actions on the same side can shift this hunk's position.
@@ -348,10 +346,11 @@ class Session:
             if earlier is change:
                 break
             if earlier.file is change.file and earlier.action == action:
-                delta = earlier.new_count - earlier.old_count
+                delta = earlier.applied_delta
                 position += delta if cached else -delta
 
-        patch = change.render(position, position)
+        applied = change if edited is None else edited
+        patch = applied.render(position, position)
 
         def save_backup():
             print(f"Backup: {backup(self.root, change.file.path, patch)}", flush=True)
@@ -363,9 +362,64 @@ class Session:
             before_apply=None if cached else save_backup,
         ):
             change.action = action
+            change.applied_delta = applied.new_count - applied.old_count
             self.history.append((change, patch, [change]))
             return True
         return False
+
+    def edit(self, change):
+        if change.file.whole:
+            print("This change cannot be edited.")
+            return False
+
+        editor = os.fsdecode(capture("var", "GIT_EDITOR").removesuffix(b"\n"))
+        with tempfile.TemporaryDirectory(prefix="git-p-") as directory:
+            path = os.path.join(directory, "hunk.diff")
+            with open(path, "wb") as draft:
+                draft.write(
+                    b"# Manual hunk edit mode\n"
+                    + change.render_hunk(change.old, change.new)
+                    + b"# ---\n"
+                    b"# To keep a line that would be removed, replace its '-' with a space.\n"
+                    b"# To skip an added line, delete its '+' line.\n"
+                    b"# Lines starting with '#' are ignored. Remove all changes to cancel.\n"
+                )
+            while True:
+                result = subprocess.run(["sh", "-c", editor + ' "$@"', editor, path])
+                if result.returncode:
+                    print("Editor failed. Hunk left unchanged.")
+                    return False
+                with open(path, "rb") as draft:
+                    rows = [
+                        b" \n" if line == b"\n" else line
+                        for line in draft
+                        if not line.startswith(b"#")
+                    ]
+                if rows and rows[0].startswith(b"@@ "):
+                    rows.pop(0)
+                if any(
+                    not row.startswith((b" ", b"+", b"-"))
+                    and row != b"\\ No newline at end of file\n"
+                    for row in rows
+                ):
+                    print("Invalid line in edited hunk.")
+                elif not any(row.startswith((b"+", b"-")) for row in rows):
+                    return False
+                else:
+                    edited = replace(
+                        change,
+                        rows=rows,
+                        old_count=sum(row.startswith((b" ", b"-")) for row in rows),
+                        new_count=sum(row.startswith((b" ", b"+")) for row in rows),
+                    )
+                    if self.act(change, "a", edited):
+                        return True
+                try:
+                    if input("Edit the hunk again [y/n]? ").strip().lower() != "y":
+                        return False
+                except EOFError:
+                    print()
+                    return False
 
     def stage_file(self, current, file_changes):
         # Use the current index-to-worktree diff, including skipped hunks.
@@ -400,6 +454,7 @@ class Session:
         self.history.pop()
         for affected_change in affected:
             affected_change.action = ""
+            affected_change.applied_delta = 0
         return change
 
     def next_change(self):
@@ -429,7 +484,7 @@ class Session:
             file_index = file_changes.index(current)
             prompt = (
                 f"({file_index + 1}/{len(file_changes)}) Change "
-                "[y=stage,a=stage file,c=discard,s=split,n=skip,d=done,p=previous skip,u=undo,q=quit]? "
+                "[y=stage,a=stage file,e=edit,c=discard,s=split,n=skip,d=done,p=previous skip,u=undo,q=quit]? "
             )
 
             try:
@@ -456,6 +511,9 @@ class Session:
                     current = undone
             elif action == "a":
                 if self.stage_file(current, file_changes):
+                    current = self.next_change()
+            elif action == "e":
+                if self.edit(current):
                     current = self.next_change()
             elif action in ("y", "c"):
                 if self.act(current, "a" if action == "y" else action):
@@ -487,6 +545,7 @@ def main():
 Session keys (press Enter after each key)
   y  Stage the current hunk in the index.
   a  Stage the entire current file, including previously skipped hunks.
+  e  Edit the current hunk in Git's editor, then stage the edited patch.
   c  Save a patch under /tmp, then discard the current hunk from the worktree.
   s  Split the current hunk at unchanged lines, where possible.
   n  Skip the current hunk.
