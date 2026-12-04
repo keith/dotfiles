@@ -2,4 +2,13 @@
 
 set -euo pipefail
 
-exec tmux new -As0
+if ! sessions=$(tmux list-sessions -F '#{session_name}' 2>/dev/null) || [[ -z "$sessions" ]]; then
+  exec tmux new -As0
+fi
+
+session=$sessions
+if [[ "$sessions" == *$'\n'* ]]; then
+  session=$(fzf --height=40% --layout=reverse --no-multi <<< "$sessions")
+fi
+
+exec tmux attach-session -t "=$session"
