@@ -42,6 +42,7 @@
 [alias]
   a           = add
   adeleted    = !sh -c 'git ls-files `git rev-parse --show-toplevel` --deleted -z | xargs -0 git rm -r'
+  adu         = !git ls-files --deleted --others --exclude-standard -z | git --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul
   ap          = add -p
   auntracked  = !sh -c 'git ls-files `git rev-parse --show-toplevel` --others --exclude-standard -z | xargs -0 git add'
   b           = branch
