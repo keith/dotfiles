@@ -1,21 +1,38 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 set -euo pipefail
 
 dir="$PWD"
+checkout="$(basename "$dir")"
+output_root=/tmp
+if [[ -d /mnt/builddrive ]]; then
+  output_root=/mnt/builddrive
+fi
+printf -v server_output_base '%q' "$output_root/server_output_base_$checkout"
+printf -v executor_output_base '%q' "$output_root/executor_output_base_$checkout"
 
 if [[ "$OSTYPE" == darwin* ]]; then
   if [[ "$(podman machine inspect --format '{{.State}}')" != "running" ]]; then
     podman machine start
   fi
+elif [[ "$OSTYPE" == linux* && "$EUID" -ne 0 ]] &&
+  ! systemctl --user show-environment >/dev/null 2>&1; then
+  printf >&2 'start-server: cannot reach the user systemd manager. If it has failed, start it with:\n  sudo systemctl start user@%s.service\n' "$EUID"
+  exit 1
 fi
+
+if ! clickhouse_flag=$(BB_CLICKHOUSE_CONTAINER_RUNNER=podman tools/clickhouse); then
+  echo "start-server: ClickHouse startup failed" >&2
+  exit 1
+fi
+printf -v clickhouse_arg '%q' "$clickhouse_flag"
 
 if ! podman ps --format "{{.Command}}" | grep -q redis; then
   echo "Starting Redis container..."
   podman run --rm --detach -p 6379:6379 docker.io/library/redis:latest
 fi
 
-tmux new-window -n "$(basename "$dir") bbserver" -c "$dir"
-tmux send-keys "bb --watch --experimental_remote_repo_contents_cache --output_base=/tmp/server_output_base_\$(basename \$PWD) run //enterprise/server -- \$(BB_CLICKHOUSE_CONTAINER_RUNNER=podman tools/clickhouse) --remote_execution.olap_reads_enabled=true" Enter
+tmux new-window -n "$checkout bbserver" -c "$dir"
+tmux send-keys "bb --watch --experimental_remote_repo_contents_cache --output_base=$server_output_base run //enterprise/server -- $clickhouse_arg --remote_execution.olap_reads_enabled=true" Enter
 tmux split-window -v -c "$dir"
-tmux send-keys "bb --watch --experimental_remote_repo_contents_cache --output_base=/tmp/executor_output_base_\$(basename \$PWD) run -- //enterprise/server/cmd/executor --executor.docker_socket=" Enter
+tmux send-keys "bb --watch --experimental_remote_repo_contents_cache --output_base=$executor_output_base run -- //enterprise/server/cmd/executor --executor.docker_socket=" Enter
