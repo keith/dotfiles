@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+
+import argparse
+import json
+import subprocess
+import sys
+from urllib.parse import urlsplit
+
+
+def output(*command):
+    return subprocess.check_output(command, text=True).strip()
+
+
+def pull_requests_by_branch(gh_api, base_repo, head_repo):
+    pages = json.loads(
+        output(
+            *gh_api,
+            f"repos/{base_repo}/pulls",
+            "--method",
+            "GET",
+            "--paginate",
+            "--slurp",
+            "-f",
+            "state=all",
+            "-f",
+            "per_page=100",
+        )
+    )
+    by_branch = defaultdict(list)
+    for page in pages:
+        for pr in page:
+            head = pr["head"]
+            if (head["repo"] or {}).get("id") == head_repo["id"]:
+                by_branch[head["ref"]].append(pr)
+    return by_branch
+
+
+def remote_branches(gh_api, repository):
+    pages = json.loads(
+        output(
+            *gh_api,
+            f"repos/{repository}/branches?per_page=100",
+            "--paginate",
+            "--slurp",
+        )
+    )
+    return {branch["name"]: branch for page in pages for branch in page}
+
+
+def pr_integrated(gh_api, pr, sha):
+    if pr["state"] != "closed" or pr["head"]["sha"] != sha:
+        return False
+    if pr.get("merged_at"):
+        return True
+    repository = pr["base"]["repo"]["full_name"]
+    number = pr["number"]
+    pages = json.loads(
+        output(
+            *gh_api,
+            f"repos/{repository}/issues/{number}/events",
+            "--paginate",
+            "--slurp",
+        )
+    )
+    latest_close = max(
+        (event for page in pages for event in page if event["event"] == "closed"),
+        key=lambda event: (event["created_at"], event["id"]),
+        default=None,
+    )
+    return bool(latest_close and latest_close["commit_id"])
+def main():
+    parser = argparse.ArgumentParser(
+        description="Delete remote branches with a closed PR and no commits ahead of their base."
+    )
+    parser.add_argument("--remote", help="Git remote (default: mine if present, otherwise origin)")
+    parser.add_argument("--dry-run", action="store_true", help="List branches to delete")
+    args = parser.parse_args()
+    if args.dry_run:
+        print("Dry run: reporting branches eligible for deletion.", file=sys.stderr)
+
+    remote = args.remote
+    if remote is None:
+        remotes = output("git", "remote").splitlines()
+        remote = "mine" if "mine" in remotes else "origin"
+    push_urls = output("git", "remote", "get-url", "--push", "--all", "--", remote)
+    if len(push_urls.splitlines()) != 1:
+        parser.error("the remote must have exactly one push URL")
+    push_url = push_urls
+    if "://" in push_url:
+        url = urlsplit(push_url)
+        host, path = url.hostname, url.path.strip("/")
+    else:
+        address, _, path = push_url.partition(":")
+        host = address.rsplit("@", 1)[-1]
+    repository = path.removesuffix(".git")
+    if not host or len(repository.split("/")) != 2:
+        parser.error("the remote must point to a GitHub repository")
+
+    gh_api = ("gh", "api", "--hostname", host)
+    endpoint = f"repos/{repository}"
+    repo = json.loads(output(*gh_api, endpoint))
+    branches = remote_branches(gh_api, repository)
+    default_branch = repo["default_branch"]
+    if default_branch not in branches:
+        raise SystemExit(f"{repo['full_name']} has no branch named {default_branch!r}")
+
+    default_sha = branches[default_branch]["commit"]["sha"]
+    upstream_repos = {
+        repo[key]["full_name"] for key in ("parent", "source") if key in repo
+    }
+    upstream_branches = {}
+    candidates = []
+    for name, branch in branches.items():
+        if name == default_branch or branch["protected"]:
+            continue
+        sha = branch["commit"]["sha"]
+
+    if candidates and not args.dry_run:
+        subprocess.run(["git", "fetch", "--prune", "--", remote], check=True)
+
+
+if __name__ == "__main__":
+    main()
