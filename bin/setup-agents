@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+dotfiles_dir=$(CDPATH='' cd -P -- "${DOTFILES:-$(dirname -- "${BASH_SOURCE[0]}")/..}" && pwd)
+source_file="${dotfiles_dir%/*}/dotfiles-private/AGENTS.md"
+
+if [[ ! -f "$source_file" || ! -r "$source_file" ]]; then
+  printf 'Cannot read instructions at %s\n' "$source_file" >&2
+  exit 1
+fi
+
+link_instructions() {
+  local destination="$1"
+  local current="$destination"
+  local diff_status answer
+
+  if [[ -L "$destination" && "$destination" -ef "$source_file" ]]; then
+    printf 'Already linked %s\n' "$destination"
+    return
+  fi
+
+  if [[ -e "$destination" || -L "$destination" ]]; then
+    if [[ -L "$destination" && ! -e "$destination" ]]; then
+      printf 'Current link %s points to %s, which is unavailable.\n' \
+        "$destination" "$(readlink -- "$destination")" >&2
+      current=/dev/null
+    elif [[ ! -f "$destination" ]]; then
+      printf 'Expected a file at %s\n' "$destination" >&2
+      return 1
+    fi
+
+    if diff -u -- "$current" "$source_file" >&2; then
+      printf 'Contents match for %s.\n' "$destination" >&2
+    else
+      diff_status=$?
+      if (( diff_status != 1 )); then
+        return "$diff_status"
+      fi
+    fi
+
+    printf 'Replace %s with a symlink? [y/N] ' "$destination" >&2
+    if ! IFS= read -r answer || [[ "$answer" != [yY] && "$answer" != [yY][eE][sS] ]]; then
+      printf 'Skipped %s\n' "$destination"
+      return
+    fi
+    ln -sfn -- "$source_file" "$destination"
+  else
+    mkdir -p -- "${destination%/*}"
+    ln -sn -- "$source_file" "$destination"
+  fi
+
+  if [[ ! -L "$destination" || ! "$destination" -ef "$source_file" ]]; then
+    printf 'Could not verify symlink at %s\n' "$destination" >&2
+    return 1
+  fi
+  printf 'Linked %s -> %s\n' "$destination" "$source_file"
+}
+
+link_instructions "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
+link_instructions "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/CLAUDE.md"
