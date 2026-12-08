@@ -2,4 +2,13 @@
 
 set -euo pipefail
 
-exec git -C "$DOTFILES" pull "$@"
+git -C "$DOTFILES" pull "$@"
+
+dotfiles_dir=$(CDPATH= cd -P -- "$DOTFILES" && pwd)
+private_dir="${dotfiles_dir%/*}/dotfiles-private"
+
+if [[ -e "$private_dir" || -L "$private_dir" ]]; then
+  exec git -C "$private_dir" pull
+fi
+
+exec git clone https://github.com/keith/dotfiles-private.git "$private_dir"
