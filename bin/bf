@@ -2,5 +2,13 @@
 
 set -euo pipefail
 
+if [[ "${1:-}" == "--update" ]]; then
+  echo "Updating buildifier..."
+  go install github.com/bazel-contrib/buildtools/v10/buildifier@latest
+elif [[ -n "${1:-}" ]]; then
+  echo "error: unknown argument: $1"
+  exit 1
+fi
+
 buildifier --lint=fix -r .
 buildifier --lint=warn -r .
