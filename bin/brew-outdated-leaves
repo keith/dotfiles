@@ -4,9 +4,28 @@ set -euo pipefail
 
 export LC_ALL=C
 
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --upgrade ) ]]; then
+  echo "usage: brew outdated-leaves [--upgrade]" >&2
+  exit 2
+fi
+
 brew update --quiet
 
 outdated=$(brew outdated --formula -q | sort)
 leaves=$(brew leaves | sort)
 
-comm -12 <(printf '%s\n' "$outdated") <(printf '%s\n' "$leaves")
+outdated_leaves=$(comm -12 <(printf '%s\n' "$outdated") <(printf '%s\n' "$leaves"))
+if [[ -z $outdated_leaves ]]; then
+  echo "No outdated leaves found."
+  exit 0
+fi
+
+if [[ ${1:-} == --upgrade ]]; then
+  formulas=()
+  while IFS= read -r formula; do
+    formulas+=("$formula")
+  done <<< "$outdated_leaves"
+  exec brew upgrade "${formulas[@]}"
+fi
+
+printf '%s\n' "$outdated_leaves"
