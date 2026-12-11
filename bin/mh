@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+if [[ -f ./manage_host.sh ]]; then
+  exec ./manage_host.sh "$@"
+fi
+
+root=$(git rev-parse --show-toplevel) || exit $?
+exec "$root/enterprise/deployment/metal/manage_host.sh" "$@"
