@@ -28,6 +28,17 @@ class FilePatch:
     header: bytes
     whole: bool
 
+    @property
+    def diff_header(self) -> bytes:
+        return self.header.partition(b"\n")[0]
+
+    @property
+    def index_path(self) -> bytes:
+        # Match the path quoting used by git ls-files.
+        if self.diff_header.startswith(b'diff --git "'):
+            return b'"' + self.path + b'"'
+        return self.path
+
 
 @dataclass(eq=False)
 class Change:
@@ -278,6 +289,11 @@ class DiffDisplay:
         return colored
 
 
+class FileChanged(Exception):
+    def __init__(self, file: FilePatch):
+        self.file = file
+
+
 class Session:
     def __init__(self, pathspec):
         self.root = os.fsdecode(capture("rev-parse", "--show-toplevel")[:-1])
@@ -292,42 +308,58 @@ class Session:
             ),
         )
         self.pathspec = pathspec
-        self.snapshot = self.read_state()
-        self.changes = parse_patch(self.snapshot[0])
+        patch, self.index = self.read_state()
+        self.patches = {
+            data.partition(b"\n")[0]: data for data in file_patches(patch)
+        }
+        self.changes = parse_patch(patch)
         self.history = []
         self.skipped = []
 
-    def read_state(self):
+    def read_state(self) -> tuple[bytes, dict[bytes, list[bytes]]]:
+        patch = capture(
+            "-c",
+            "diff.suppressBlankEmpty=false",
+            "diff-files",
+            "--patch",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-relative",
+            "--no-renames",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--ignore-submodules=all",
+            "--ita-invisible-in-index",
+            "--diff-filter=DM",
+            "--full-index",
+            "--unified=3",
+            "--inter-hunk-context=0",
+            "--",
+            *self.pathspec,
+        )
+        index = {}
+        for entry in capture(
+            "ls-files", "--stage", "--full-name", "--", *self.pathspec
+        ).split(b"\n"):
+            if entry:
+                metadata, path = entry.split(b"\t", 1)
+                index.setdefault(path, []).append(metadata)
+        return patch, index
+
+    def _read_file(self, file: FilePatch) -> tuple[bytes, list[bytes]]:
+        patch, index = self.read_state()
+        header = file.diff_header + b"\n"
         return (
-            capture(
-                "-c",
-                "diff.suppressBlankEmpty=false",
-                "diff-files",
-                "--patch",
-                "--no-color",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-relative",
-                "--no-renames",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                "--ignore-submodules=all",
-                "--ita-invisible-in-index",
-                "--diff-filter=DM",
-                "--full-index",
-                "--unified=3",
-                "--inter-hunk-context=0",
-                "--",
-                *self.pathspec,
-            ),
-            capture("ls-files", "--stage", "--full-name", "-z", "--", *self.pathspec),
+            next((data for data in file_patches(patch) if data.startswith(header)), b""),
+            index.get(file.index_path, []),
         )
 
-    def apply(self, patch, *, cached, reverse, before_apply=None):
-        if self.read_state() != self.snapshot:
-            raise ValueError(
-                "index or working tree changed during the session. Run git p again."
-            )
+    def apply(self, file: FilePatch, patch, *, cached, reverse, before_apply=None):
+        header = file.diff_header
+        expected = self.patches.get(header, b""), self.index.get(file.index_path, [])
+        if self._read_file(file) != expected:
+            raise FileChanged(file)
         args = [
             "git",
             "-c",
@@ -349,7 +381,7 @@ class Session:
             [*args, "-"], input=patch, cwd=self.root, env=self.env
         ).returncode:
             return False
-        self.snapshot = self.read_state()
+        self.patches[header], self.index[file.index_path] = self._read_file(file)
         return True
 
     def position(self, change, action):
@@ -374,6 +406,7 @@ class Session:
             print(f"Backup: {backup(self.root, change.file.path, patch)}", flush=True)
 
         if self.apply(
+            change.file,
             patch,
             cached=cached,
             reverse=not cached,
@@ -394,32 +427,29 @@ class Session:
         # actions taken before the remainder, including the edit itself.
         old_shift = old - change.old + change.applied_delta
         new_shift = new - change.new
-        header = change.file.header.partition(b"\n")[0] + b"\n"
+        header = change.file.diff_header
         remainders = []
-        for patch in file_patches(self.snapshot[0]):
-            if not patch.startswith(header):
-                continue
-            for hunk in parse_patch(patch):
-                # Git can join the remainder of a split hunk with its neighbors.
-                parts = hunk.split()
-                selected = [
-                    part
-                    for part in parts
-                    if part.changes_lines_in(old_range, new_range)
-                ]
-                if len(selected) == len(parts):
-                    selected = [hunk]
-                remainders.extend(
-                    replace(
-                        part,
-                        file=change.file,
-                        old=part.old - old_shift,
-                        new=part.new - new_shift,
-                        remainder_of=change,
-                    )
-                    for part in selected
+        patch = self.patches[header]
+        for hunk in parse_patch(patch):
+            # Git can join the remainder of a split hunk with its neighbors.
+            parts = hunk.split()
+            selected = [
+                part
+                for part in parts
+                if part.changes_lines_in(old_range, new_range)
+            ]
+            if len(selected) == len(parts):
+                selected = [hunk]
+            remainders.extend(
+                replace(
+                    part,
+                    file=change.file,
+                    old=part.old - old_shift,
+                    new=part.new - new_shift,
+                    remainder_of=change,
                 )
-            break
+                for part in selected
+            )
         index = self.changes.index(change) + 1
         self.changes[index:index] = remainders
         return remainders
@@ -483,18 +513,9 @@ class Session:
     def stage_file(self, current, file_changes):
         # Use the current index-to-worktree diff, including skipped hunks.
         # Git has already combined any overlapping context from split hunks.
-        header = current.file.header.partition(b"\n")[0] + b"\n"
-        patch = next(
-            (
-                patch
-                for patch in file_patches(self.snapshot[0])
-                if patch.startswith(header)
-            ),
-            None,
-        )
-        if patch is None:
-            raise ValueError("could not find the current file in the patch")
-        if not self.apply(patch, cached=True, reverse=False):
+        header = current.file.diff_header
+        patch = self.patches[header]
+        if not self.apply(current.file, patch, cached=True, reverse=False):
             return False
         affected = [change for change in file_changes if not change.action]
         for change in affected:
@@ -508,7 +529,7 @@ class Session:
             return None
         change, patch, affected = self.history[-1]
         cached = change.action == "a"
-        if not self.apply(patch, cached=cached, reverse=cached):
+        if not self.apply(change.file, patch, cached=cached, reverse=cached):
             return None
         self.history.pop()
         self.changes[:] = [
@@ -538,6 +559,14 @@ class Session:
             return
         diff_display = DiffDisplay()
         current = self.next_change()
+        while current is not None:
+            try:
+                self._review(diff_display, current)
+                return
+            except FileChanged as error:
+                current = self._refresh_file(error.file) or self.next_change()
+
+    def _review(self, diff_display: DiffDisplay, current: Optional[Change]) -> None:
         while current is not None:
             print(
                 diff_display.render(
@@ -606,8 +635,25 @@ class Session:
             else:
                 print("Choose one of the listed commands.")
 
+    def _refresh_file(self, file: FilePatch) -> Optional[Change]:
+        patch, index = self._read_file(file)
+        header = file.diff_header
+        self.patches[header] = patch
+        self.index[file.index_path] = index
+        refreshed = parse_patch(patch)
+        first = next(i for i, change in enumerate(self.changes) if change.file is file)
+        self.changes = (
+            self.changes[:first]
+            + refreshed
+            + [change for change in self.changes[first:] if change.file is not file]
+        )
+        self.skipped = [change for change in self.skipped if change.file is not file]
+        self.history = [entry for entry in self.history if entry[0].file is not file]
+        print(f"{display(file.path)} changed during the session. Reloaded its diff.")
+        return refreshed[0] if refreshed else None
 
-def main():
+
+def _main() -> int:
     parser = argparse.ArgumentParser(
         description="Interactively stage or discard unstaged changes.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -645,4 +691,4 @@ run git apply <patch> from the repository root.
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(_main())
