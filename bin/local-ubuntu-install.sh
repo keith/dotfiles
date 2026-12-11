@@ -51,3 +51,5 @@ sudo rm -f /etc/update-motd.d/51-custom-temperature
 sudo ln -s "$HOME/.bin/cpu-temp" /etc/update-motd.d/51-custom-temperature
 sudo rm -f /etc/update-motd.d/00-header
 sudo rm -f /etc/update-motd.d/10-help-text
+
+"$(dirname -- "${BASH_SOURCE[0]}")/local-ufw-setup.sh"

@@ -158,19 +158,8 @@ fi
 aur_packages=(
   ansifilter
   forkstat
-  ufw-docker
 )
 
 yay -S "${aur_packages[@]}" --noconfirm --needed
 
-sudo ufw --force reset
-sudo ufw default deny incoming
-sudo ufw default allow outgoing
-sudo ufw limit ssh
-sudo ufw allow in proto udp to 224.0.0.251 port 5353 comment 'mDNS IPv4'
-sudo ufw allow in proto udp to ff02::fb port 5353 comment 'mDNS IPv6'
-sudo ufw --force enable
-sudo systemctl enable --now ufw
-
-sudo ufw-docker install
-sudo ufw reload
+"$(dirname -- "${BASH_SOURCE[0]}")/local-ufw-setup.sh"
