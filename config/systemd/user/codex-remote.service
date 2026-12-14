@@ -1,0 +1,13 @@
+[Unit]
+Description=Codex Remote Control
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/codex app-server --remote-control --listen unix://
+WorkingDirectory=%h
+UMask=0077
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
