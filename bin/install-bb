@@ -8,13 +8,26 @@ mkdir -p "$install_dir"
 release_binary="$install_dir/bb"
 dev_binary="$install_dir/bb-dev"
 
-release=0
-if [[ "${1:-}" == "--release" ]]; then
-  release=1
-  shift
+install_from_source=0
+if [[ "${1:-}" != "--release" && -f "cli/BUILD" ]]; then
+  while true; do
+    read -r -p "Build bb-dev from source instead of installing the latest bb release? [y/N] " reply
+    case "$reply" in
+      [Yy] | [Yy][Ee][Ss])
+        install_from_source=1
+        break
+        ;;
+      "" | [Nn] | [Nn][Oo])
+        break
+        ;;
+      *)
+        echo "Please answer yes or no." >&2
+        ;;
+    esac
+  done
 fi
 
-if [[ "$release" == 0 && -f "cli/BUILD" ]]; then
+if [[ "$install_from_source" == 1 ]]; then
   echo "Installing bb from source in $(pwd)"
   set -x
   bazel build --config=release cli
