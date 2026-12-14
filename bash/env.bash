@@ -4,6 +4,7 @@ fi
 
 # Set the path to include:
 #  - $HOME/.bin       for local tools
+#  - dotfiles-private/bin for tools in the sibling private checkout
 #  - $HOME/.local/bin for haskell tools installed by stack
 #  - $HOME/.cargo/bin for rust tools installed by cargo
 #  - $BREW_PREFIX/bin for Homebrew on Apple Silicon, or duplicates the /usr/local/bin path
@@ -13,7 +14,7 @@ fi
 #  - /usr/sbin
 #  - /bin
 #  - /sbin
-export PATH="$HOME/dev/keith/bazelrc-graph:$DOTFILES/git-pile/bin:$HOME/.bin:$HOME/.local/bin:$HOME/.cargo/bin:$BREW_PREFIX/bin:$BREW_PREFIX/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin"
+export PATH="$HOME/dev/keith/bazelrc-graph:$DOTFILES/git-pile/bin:$HOME/.bin:${DOTFILES%/*}/dotfiles-private/bin:$HOME/.local/bin:$HOME/.cargo/bin:$BREW_PREFIX/bin:$BREW_PREFIX/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin"
 printf -v dev_subdirs "%s:" ~/dev/*
 CDPATH="${dev_subdirs}$HOME/dev"
 
