@@ -75,6 +75,8 @@ packages=(
 
 sudo pacman -S --noconfirm --needed "${packages[@]}"
 
+sudo timedatectl set-ntp true
+
 # Must happen in order for stub-resolv.conf to exist
 sudo systemctl enable --now systemd-resolved
 
