@@ -1,14 +1,16 @@
 export ENV_AUTH=$HOME/.env_auth
 
 _dotenv_hash_pair() {
-  env_file=$1
-  env_shasum=$(shasum $env_file | cut -d' ' -f1)
+  local env_file="$1"
+  local env_shasum
+  env_shasum=$(sha256sum < "$env_file") || return
+  env_shasum=${env_shasum%% *}
   echo "$env_file:$env_shasum"
 }
 
 _dotenv_authorized_env_file() {
   env_file=$1
-  pair=$(_dotenv_hash_pair $env_file)
+  pair=$(_dotenv_hash_pair "$env_file") || return
   touch $ENV_AUTH
   grep -Gq $pair $ENV_AUTH
 }
