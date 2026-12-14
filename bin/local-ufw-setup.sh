@@ -2,16 +2,26 @@
 
 set -euo pipefail
 
+# shellcheck source=/dev/null
+source /etc/os-release
+
 packages=()
 if ! command -v ufw >/dev/null; then
   packages+=(ufw)
+fi
+if ! command -v fail2ban-client >/dev/null; then
+  packages+=(fail2ban)
+fi
+if ! /usr/bin/python3 -c 'import systemd.journal' 2>/dev/null; then
+  case "$ID" in
+    ubuntu) packages+=(python3-systemd) ;;
+    arch) packages+=(python-systemd) ;;
+  esac
 fi
 if ! command -v ufw-docker >/dev/null && ! command -v curl >/dev/null; then
   packages+=(curl)
 fi
 if (( ${#packages[@]} )); then
-  # shellcheck source=/dev/null
-  source /etc/os-release
   case "$ID" in
     ubuntu) sudo apt-get install -y "${packages[@]}" ;;
     arch) sudo pacman -S --noconfirm --needed "${packages[@]}" ;;
@@ -50,3 +60,15 @@ sudo systemctl enable --now ufw.service
 
 sudo "$ufw_docker" install
 sudo ufw reload
+
+sudo install -d -m 0755 /etc/fail2ban/jail.d
+cat <<'EOF' | sudo tee /etc/fail2ban/jail.d/99-sshd.local
+[sshd]
+enabled = true
+backend = systemd
+banaction = ufw
+EOF
+
+sudo fail2ban-client -t
+sudo systemctl enable fail2ban.service
+sudo systemctl restart fail2ban.service
