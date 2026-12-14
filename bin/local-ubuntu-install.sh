@@ -7,7 +7,15 @@ set -euo pipefail
 sudo apt-get install -y \
   avahi-daemon \
   lm-sensors \
-  nmap
+  nmap \
+  unattended-upgrades
+
+cat <<'EOF' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+
+sudo systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
 
 # Setup SysRq key to allow for emergency system commands (e.g., prioritize OOM
 # kill, kill all processes, etc.)
