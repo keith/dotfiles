@@ -3,14 +3,14 @@
 port=$1
 if [ "$port" = "" ];then
   echo "Usage: onport PORTNUMBER"
-  return
+  exit 1
 fi
 
-case $OSTYPE in
-  darwin*)
+case $(uname -s) in
+  Darwin)
     lsof -i tcp:"$port"
     ;;
   *)
-    netstat -tulpn | grep :"$port"
+    ss -tulpn "sport = :$port"
     ;;
 esac
