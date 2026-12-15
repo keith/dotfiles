@@ -19,5 +19,4 @@ if [[ -z "$new_pwd" || ! -d "$new_pwd" ]];then
   fi
 fi
 
-# TODO the $2 isn't set for new-window because it's used for -h/-v
-tmux "$1" ${2:-} -c "$new_pwd"
+tmux "$@" -c "$new_pwd"
