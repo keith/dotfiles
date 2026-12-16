@@ -2,13 +2,35 @@
 
 set -euo pipefail
 
+buildifier=buildifier
 if [[ "${1:-}" == "--update" ]]; then
   echo "Updating buildifier..."
   go install github.com/bazel-contrib/buildtools/v10/buildifier@latest
+elif [[ "${1:-}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  version="v${1#v}"
+  os=$(uname -s | tr '[:upper:]' '[:lower:]')
+  arch=$(uname -m)
+  case "$arch" in
+    x86_64) arch=amd64 ;;
+    aarch64) arch=arm64 ;;
+  esac
+
+  cache_dir="$HOME/.cache/bf/$version"
+  asset="buildifier-$os-$arch"
+  buildifier="$cache_dir/$asset"
+  if [[ ! -x "$buildifier" ]]; then
+    mkdir -p "$cache_dir"
+    download=$(mktemp "$cache_dir/.$asset.XXXXXX")
+    trap 'rm -f -- "$download"' EXIT
+    curl -fsSL -o "$download" \
+      "https://github.com/bazel-contrib/buildtools/releases/download/$version/$asset"
+    chmod +x "$download"
+    mv -f -- "$download" "$buildifier"
+  fi
 elif [[ -n "${1:-}" ]]; then
   echo "error: unknown argument: $1"
   exit 1
 fi
 
-buildifier --lint=fix -r .
-buildifier --lint=warn -r .
+"$buildifier" --lint=fix -r .
+"$buildifier" --lint=warn -r .
