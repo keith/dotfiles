@@ -1,19 +1,57 @@
 #!/usr/bin/env bash
 
-set -e
+set -euo pipefail
 
-if [[ "$#" -ne "1" ]]
-then
-  echo "Usage: newkey [EMAIL]"
+# Prefer the hybrid key, then the largest available NIST curves.
+software_types=(mldsa44-ed25519 ecdsa521 ecdsa384 ed25519 rsa4096)
+
+usage() {
+  echo "Usage: newkey [-t TYPE] EMAIL"
+  echo "Software types in preference order: ${software_types[*]}"
+  echo "Hardware types (require FIDO user verification): ed25519-sk ecdsa-sk"
+}
+
+key_type=auto
+while getopts 'ht:' opt; do
+  case "$opt" in
+    h) usage; exit 0 ;;
+    t) key_type=$OPTARG ;;
+    *) usage >&2; exit 1 ;;
+  esac
+done
+shift "$((OPTIND - 1))"
+
+if [[ $# -ne 1 ]]; then
+  usage >&2
   exit 1
 fi
 
 email=$1
-
-if [[ ! "$email" =~ "@" ]]
-then
-  echo "'$email' doesn't look like an email address"
+if [[ ! "$email" =~ "@" ]]; then
+  echo "'$email' doesn't look like an email address" >&2
   exit 1
 fi
 
-ssh-keygen -t rsa -C "$email"
+types=("$key_type")
+if [[ $key_type == auto ]]; then
+  types=("${software_types[@]}")
+fi
+
+supported=$(ssh -Q key)
+for type in "${types[@]}"; do
+  case "$type" in
+    mldsa44-ed25519|ed25519) algorithm="ssh-$type"; args=(-t "$type") ;;
+    ecdsa521|ecdsa384) algorithm="ecdsa-sha2-nistp${type#ecdsa}"; args=(-t ecdsa -b "${type#ecdsa}") ;;
+    rsa4096) algorithm=ssh-rsa; args=(-t rsa -b 4096) ;;
+    ed25519-sk) algorithm=sk-ssh-ed25519@openssh.com; args=(-t "$type" -O verify-required) ;;
+    ecdsa-sk) algorithm=sk-ecdsa-sha2-nistp256@openssh.com; args=(-t "$type" -O verify-required) ;;
+    *) usage >&2; exit 1 ;;
+  esac
+
+  if grep -Fxq "$algorithm" <<< "$supported"; then
+    exec ssh-keygen "${args[@]}" -a 100 -C "$email"
+  fi
+done
+
+echo "No supported SSH key type found among: ${types[*]}" >&2
+exit 1
