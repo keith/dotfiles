@@ -45,10 +45,8 @@ sudo visudo -cf "$sudoers_tmp"
 sudo install -o root -g root -m 0440 "$sudoers_tmp" /etc/sudoers.d/99-keith-overrides
 rm -f "$sudoers_tmp"
 
-# Needed for gpg-agent forwarding
-echo 'StreamLocalBindUnlink yes' | sudo tee /etc/ssh/sshd_config.d/99_stream_local_bind_unlink.conf
-
-systemctl restart sshd
+# Pass --harden-sshd after verifying key access for the installing user.
+"$(dirname -- "${BASH_SOURCE[0]}")/local-sshd-setup.sh" "${1:-}"
 
 cat <<'EOF' | sudo tee /etc/landscape/client.conf
 [sysinfo]

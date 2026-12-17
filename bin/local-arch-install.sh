@@ -146,10 +146,8 @@ sudo visudo -cf "$sudoers_tmp"
 sudo install -o root -g root -m 0440 "$sudoers_tmp" /etc/sudoers.d/env_keep_editor
 rm -f "$sudoers_tmp"
 
-# Needed for gpg-agent forwarding
-echo 'StreamLocalBindUnlink yes' | sudo tee /etc/ssh/sshd_config.d/99_stream_local_bind_unlink.conf
-
-sudo systemctl restart sshd
+# Pass --harden-sshd after verifying key access for the installing user.
+"$(dirname -- "${BASH_SOURCE[0]}")/local-sshd-setup.sh" "${1:-}"
 
 if ! command -v yay 2>/dev/null; then
   rm -rf /tmp/yaysetup
