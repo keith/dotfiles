@@ -22,6 +22,7 @@ packages=(
   fzy
   gdb
   git
+  git-zsh-completion
   github-cli
   go
   htop
