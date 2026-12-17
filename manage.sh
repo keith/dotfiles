@@ -130,6 +130,11 @@ if [[ $1 == "install" ]]; then
 
   # It's required for this to have these permissions
   chmod 0600 ~/.msmtprc
+
+  mkdir -p "$HOME/.ssh"
+  chmod 0700 "$HOME/.ssh"
+  touch "$HOME/.ssh/authorized_keys" "$HOME/.ssh/known_hosts"
+  chmod 0600 "$HOME/.ssh/authorized_keys" "$HOME/.ssh/known_hosts"
 elif [[ $1 == "remove" ]]; then
   remove_links
 elif [[ $1 == "clean" ]]; then
