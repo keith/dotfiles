@@ -111,6 +111,7 @@ sudo systemctl enable --now avahi-daemon
 sudo systemctl restart avahi-daemon
 
 sudo systemctl enable --now fwupd-refresh.timer
+"$(dirname -- "${BASH_SOURCE[0]}")/local-arch-audit-setup.sh"
 
 go install github.com/bazelbuild/bazelisk@latest
 go install github.com/bazelbuild/buildtools/buildifier@latest

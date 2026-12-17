@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+rm -f ~/.hushlogin
+
+# Ubuntu generates the dynamic portion at login. Run as the current user.
+if [[ -d /etc/update-motd.d ]] && command -v run-parts >/dev/null; then
+  if ! run-parts --lsbsysinit /etc/update-motd.d; then
+    echo "Some update-motd scripts failed." >&2
+  fi
+elif [[ -r /run/motd.dynamic ]]; then
+  cat /run/motd.dynamic
+fi
+
+# Match pam_motd's search order for the main message and each snippet.
+for file in /etc/motd /run/motd /usr/lib/motd; do
+  if [[ -f $file && -r $file ]]; then
+    cat "$file"
+    break
+  fi
+done
+
+shopt -s nullglob
+declare -A snippets=()
+for file in /usr/lib/motd.d/* /run/motd.d/* /etc/motd.d/*; do
+  snippets[${file##*/}]=$file
+done
+
+if (( ${#snippets[@]} )); then
+  while IFS= read -r -d '' name; do
+    file=${snippets[$name]}
+    if [[ -f $file && -r $file ]]; then
+      cat "$file"
+    fi
+  done < <(printf '%s\0' "${!snippets[@]}" | LC_ALL=C sort -z)
+fi
