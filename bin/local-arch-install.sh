@@ -110,6 +110,8 @@ done
 sudo systemctl enable --now avahi-daemon
 sudo systemctl restart avahi-daemon
 
+sudo systemctl enable --now fwupd-refresh.timer
+
 go install github.com/bazelbuild/bazelisk@latest
 go install github.com/bazelbuild/buildtools/buildifier@latest
 go install github.com/bazelbuild/buildtools/buildozer@latest
