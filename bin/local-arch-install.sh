@@ -163,6 +163,6 @@ aur_packages=(
   forkstat
 )
 
-yay -S "${aur_packages[@]}" --noconfirm --needed
+yay -S "${aur_packages[@]}" --needed
 
 "$(dirname -- "${BASH_SOURCE[0]}")/local-ufw-setup.sh"

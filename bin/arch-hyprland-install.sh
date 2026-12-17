@@ -49,7 +49,7 @@ aur_packages=(
   wayle-bin
 )
 
-yay -S --noconfirm --needed "${aur_packages[@]}"
+yay -S --needed "${aur_packages[@]}"
 
 systemctl --user daemon-reload
 systemctl --user enable --now darkman.service
