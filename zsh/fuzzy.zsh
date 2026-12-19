@@ -35,11 +35,37 @@ fuzzy_git_changed_files_widget() {
   trap INT
 }
 
+git_status_paths() {
+  local prefix
+  prefix="$(git rev-parse --show-prefix)" || return
+
+  git status --porcelain=v1 -z | GIT_STATUS_PREFIX="$prefix" perl -MFile::Spec -0ne '
+    BEGIN {
+      $prefix = $ENV{GIT_STATUS_PREFIX} || ".";
+    }
+
+    chomp;
+
+    if ($skip_next_path) {
+      $skip_next_path = 0;
+      next;
+    }
+
+    next unless length($_) >= 4;
+
+    my $status = substr($_, 0, 2);
+    my $path = File::Spec->abs2rel(substr($_, 3), $prefix);
+    print "$path\n";
+
+    # In porcelain -z output, renamed/copied entries are "XY new\0old\0".
+    $skip_next_path = 1 if $status =~ /[RC]/;
+  '
+}
+
 fuzzy_git_status_widget() {
   trap "" INT
 
-  # TODO: do renames / copies work?
-  result="$(git status -s | cut -c4- | fzy)"
+  result="$(git_status_paths | fzy)"
 
   if [ -n "$result" ]; then
     LBUFFER="${LBUFFER}$result"
