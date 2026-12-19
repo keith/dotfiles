@@ -4,8 +4,10 @@ set -euo pipefail
 
 git -C "$DOTFILES" pull "$@"
 
-dotfiles_dir=$(CDPATH= cd -P -- "$DOTFILES" && pwd)
+dotfiles_dir=$(cd -P -- "$DOTFILES" && pwd)
 private_dir="${dotfiles_dir%/*}/dotfiles-private"
+
+git -C "$DOTFILES/git-pile" pull --ff-only --no-autostash || echo "warning: failed to update git-pile" >&2
 
 if [[ -e "$private_dir" || -L "$private_dir" ]]; then
   exec git -C "$private_dir" pull
