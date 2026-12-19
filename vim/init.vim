@@ -11,17 +11,22 @@ lua << EOF
 local ok, proc = pcall(vim.system, { "get-appearance" }, { text = true })
 local startup_proc = ok and proc or nil
 
--- Sets 'background' to match the system appearance. The first call below
--- consumes the query spawned above, by then it has usually finished so this
--- doesn't block. Later calls (FocusGained) re-query asynchronously.
-function _G.keith_sync_background()
-  if startup_proc then
-    local out = startup_proc:wait()
-    startup_proc = nil
-    vim.o.background = out.stdout
-    return
+-- Return the startup query to Vimscript so its explicit 'background' setting
+-- disables Nvim's automatic terminal background detection.
+function _G.keith_startup_background()
+  if not startup_proc then return vim.o.background end
+
+  local out = startup_proc:wait()
+  startup_proc = nil
+  if out.code == 0 and (out.stdout == "dark" or out.stdout == "light") then
+    return out.stdout
   end
 
+  return vim.o.background
+end
+
+-- Later calls (FocusGained) re-query asynchronously.
+function _G.keith_sync_background()
   pcall(vim.system, { "get-appearance" }, { text = true }, function(out)
     if out.code == 0 and (out.stdout == "dark" or out.stdout == "light") then
       vim.schedule(function()
@@ -55,7 +60,7 @@ if exists("$VIRTUAL_ENV")
 endif
 
 " Set 'background' before the vimrc loads the colorscheme
-call v:lua.keith_sync_background()
+let &background = v:lua.keith_startup_background()
 
 source ~/.vimrc
 
