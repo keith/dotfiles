@@ -1,3 +1,4 @@
+brew '1password-cli'
 brew 'ansifilter'
 brew 'arp-scan'
 brew 'atuin'
