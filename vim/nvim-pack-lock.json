@@ -29,7 +29,7 @@
       "src": "https://github.com/j-hui/fidget.nvim"
     },
     "fzf-lua": {
-      "rev": "ab9617d6f61075aec53d648416d61aa9c0b1f8cf",
+      "rev": "eabc3960f3b6748f4d799ab7d5774538b5150f4c",
       "src": "https://github.com/ibhagwan/fzf-lua"
     },
     "gist.vim": {
@@ -37,7 +37,7 @@
       "src": "https://github.com/keith/gist.vim"
     },
     "gitsigns.nvim": {
-      "rev": "c932f605baf74156ecfd2f6de4e498cdb815e310",
+      "rev": "af9d944f1975414b5642cc189fb80af65f04d547",
       "src": "https://github.com/lewis6991/gitsigns.nvim"
     },
     "kotlin-vim": {
@@ -65,7 +65,7 @@
       "src": "https://github.com/hrsh7th/nvim-cmp"
     },
     "nvim-lspconfig": {
-      "rev": "06aa01dd2fbc5ae0b0da17789c04d1a2c793e731",
+      "rev": "6658acf2ccc5234cc779207df69e0c82abb6b5f4",
       "src": "https://github.com/neovim/nvim-lspconfig"
     },
     "nvim-metals": {
@@ -73,7 +73,7 @@
       "src": "https://github.com/scalameta/nvim-metals"
     },
     "nvim-treesitter": {
-      "rev": "a7250f678e38943f12cd72c6d962ad564626c0aa",
+      "rev": "244098827df59251e359d0486a7b641532544aa2",
       "src": "https://github.com/nvim-treesitter/nvim-treesitter"
     },
     "plenary.nvim": {
@@ -81,7 +81,7 @@
       "src": "https://github.com/nvim-lua/plenary.nvim"
     },
     "rust.vim": {
-      "rev": "889b9a7515db477f4cb6808bef1769e53493c578",
+      "rev": "2beee60144703b574fd95adaa07e0dfd83e71006",
       "src": "https://github.com/rust-lang/rust.vim"
     },
     "swift.vim": {
@@ -125,11 +125,11 @@
       "src": "https://github.com/jamessan/vim-gnupg"
     },
     "vim-go": {
-      "rev": "47694979496d4bf2e90ce75d95f1dec3f41cbefb",
+      "rev": "dc62233ac674b6982ad7f9c5f04871918afd51fc",
       "src": "https://github.com/fatih/vim-go"
     },
     "vim-graphql": {
-      "rev": "089869ea082c05b74fdc945fc726aa7eddd205a0",
+      "rev": "b0b0b71f15f5b043825716793fbc0baa21507a2d",
       "src": "https://github.com/jparise/vim-graphql"
     },
     "vim-gutentags": {
