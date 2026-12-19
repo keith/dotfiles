@@ -1,18 +1,85 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+
 import argparse
 import json
 import subprocess
 import sys
+from collections import defaultdict
+from typing import TypedDict
 from urllib.parse import urlsplit
 
 
-def output(*command):
+class RepositoryRef(TypedDict):
+    full_name: str
+
+
+class RepositoryId(TypedDict):
+    id: int
+
+
+class Owner(TypedDict):
+    login: str
+
+
+class ForkMetadata(TypedDict, total=False):
+    parent: RepositoryRef
+    source: RepositoryRef
+
+
+class Repository(RepositoryRef, RepositoryId, ForkMetadata):
+    owner: Owner
+    default_branch: str
+
+
+class Commit(TypedDict):
+    sha: str
+
+
+class Branch(TypedDict):
+    name: str
+    protected: bool
+    commit: Commit
+
+
+class PullRequestHead(TypedDict):
+    ref: str
+    sha: str
+    repo: RepositoryId | None
+
+
+class PullRequestBase(TypedDict):
+    ref: str
+    repo: RepositoryRef
+
+
+class MergeMetadata(TypedDict, total=False):
+    merged_at: str | None
+
+
+class PullRequest(MergeMetadata):
+    number: int
+    state: str
+    head: PullRequestHead
+    base: PullRequestBase
+
+
+class IssueEvent(TypedDict):
+    id: int
+    event: str
+    created_at: str
+    commit_id: str | None
+
+
+def output(*command: str) -> str:
     return subprocess.check_output(command, text=True).strip()
 
 
-def pull_requests_by_branch(gh_api, base_repo, head_repo):
-    pages = json.loads(
+def pull_requests_by_branch(
+    gh_api: tuple[str, ...], base_repo: str, head_repo: Repository
+) -> dict[str, list[PullRequest]]:
+    pages: list[list[PullRequest]] = json.loads(
         output(
             *gh_api,
             f"repos/{base_repo}/pulls",
@@ -26,17 +93,17 @@ def pull_requests_by_branch(gh_api, base_repo, head_repo):
             "per_page=100",
         )
     )
-    by_branch = defaultdict(list)
+    by_branch: dict[str, list[PullRequest]] = defaultdict(list)
     for page in pages:
         for pr in page:
             head = pr["head"]
-            if (head["repo"] or {}).get("id") == head_repo["id"]:
+            if head["repo"] is not None and head["repo"]["id"] == head_repo["id"]:
                 by_branch[head["ref"]].append(pr)
     return by_branch
 
 
-def remote_branches(gh_api, repository):
-    pages = json.loads(
+def remote_branches(gh_api: tuple[str, ...], repository: str) -> dict[str, Branch]:
+    pages: list[list[Branch]] = json.loads(
         output(
             *gh_api,
             f"repos/{repository}/branches?per_page=100",
@@ -47,14 +114,24 @@ def remote_branches(gh_api, repository):
     return {branch["name"]: branch for page in pages for branch in page}
 
 
-def pr_integrated(gh_api, pr, sha):
+def is_merged(gh_api: tuple[str, ...], repository: str, base: str, head: str) -> bool:
+    return (
+        base == head
+        or output(
+            *gh_api, f"repos/{repository}/compare/{base}...{head}", "--jq", ".ahead_by"
+        )
+        == "0"
+    )
+
+
+def pr_integrated(gh_api: tuple[str, ...], pr: PullRequest, sha: str) -> bool:
     if pr["state"] != "closed" or pr["head"]["sha"] != sha:
         return False
     if pr.get("merged_at"):
         return True
     repository = pr["base"]["repo"]["full_name"]
     number = pr["number"]
-    pages = json.loads(
+    pages: list[list[IssueEvent]] = json.loads(
         output(
             *gh_api,
             f"repos/{repository}/issues/{number}/events",
@@ -68,12 +145,18 @@ def pr_integrated(gh_api, pr, sha):
         default=None,
     )
     return bool(latest_close and latest_close["commit_id"])
-def main():
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Delete remote branches with a closed PR and no commits ahead of their base."
+        description="Delete remote branches whose PR was integrated or whose closed PR has no commits ahead of its base."
     )
-    parser.add_argument("--remote", help="Git remote (default: mine if present, otherwise origin)")
-    parser.add_argument("--dry-run", action="store_true", help="List branches to delete")
+    parser.add_argument(
+        "--remote", help="Git remote (default: mine if present, otherwise origin)"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="List branches to delete"
+    )
     args = parser.parse_args()
     if args.dry_run:
         print("Dry run: reporting branches eligible for deletion.", file=sys.stderr)
@@ -98,7 +181,7 @@ def main():
 
     gh_api = ("gh", "api", "--hostname", host)
     endpoint = f"repos/{repository}"
-    repo = json.loads(output(*gh_api, endpoint))
+    repo: Repository = json.loads(output(*gh_api, endpoint))
     branches = remote_branches(gh_api, repository)
     default_branch = repo["default_branch"]
     if default_branch not in branches:
@@ -106,14 +189,77 @@ def main():
 
     default_sha = branches[default_branch]["commit"]["sha"]
     upstream_repos = {
-        repo[key]["full_name"] for key in ("parent", "source") if key in repo
+        upstream["full_name"]
+        for upstream in (repo.get("parent"), repo.get("source"))
+        if upstream is not None
     }
-    upstream_branches = {}
+    repo_prs_by_branch = pull_requests_by_branch(gh_api, repository, repo)
+    upstream_prs_by_branch = [
+        pull_requests_by_branch(gh_api, upstream, repo)
+        for upstream in sorted(upstream_repos)
+    ]
+    upstream_branches: dict[str, dict[str, Branch]] = {}
     candidates = []
     for name, branch in branches.items():
         if name == default_branch or branch["protected"]:
             continue
         sha = branch["commit"]["sha"]
+        prs = repo_prs_by_branch.get(name, [])
+        upstream_prs = [
+            pr for by_branch in upstream_prs_by_branch for pr in by_branch.get(name, [])
+        ]
+        if remote == "mine" and not (prs or upstream_prs):
+            print(
+                f"Warning: no pull request found for {remote}/{name}", file=sys.stderr
+            )
+            continue
+        if any(pr["state"] == "open" for pr in prs + upstream_prs):
+            continue
+        eligible_prs = upstream_prs if upstream_repos else prs
+        if any(pr_integrated(gh_api, pr, sha) for pr in eligible_prs):
+            candidates.append((name, sha))
+            continue
+        if not upstream_repos:
+            if any(pr["state"] == "closed" for pr in prs) and is_merged(
+                gh_api, repository, default_sha, sha
+            ):
+                candidates.append((name, sha))
+            continue
+
+        targets = {
+            (pr["base"]["repo"]["full_name"], pr["base"]["ref"])
+            for pr in upstream_prs
+            if pr["state"] == "closed"
+        }
+        for upstream, target in sorted(targets):
+            if upstream not in upstream_branches:
+                upstream_branches[upstream] = remote_branches(gh_api, upstream)
+            if target not in upstream_branches[upstream]:
+                continue
+            base_sha = upstream_branches[upstream][target]["commit"]["sha"]
+            base = f"{upstream.split('/')[0]}:{base_sha}"
+            head = f"{repo['owner']['login']}:{sha}"
+            if base_sha == sha or is_merged(gh_api, upstream, base, head):
+                candidates.append((name, sha))
+                break
+
+    for name, sha in candidates:
+        if args.dry_run:
+            print(name)
+            continue
+        ref = f"refs/heads/{name}"
+        subprocess.run(
+            [
+                "git",
+                "push",
+                "--no-follow-tags",
+                f"--force-with-lease={ref}:{sha}",
+                "--",
+                push_url,
+                f":{ref}",
+            ],
+            check=True,
+        )
 
     if candidates and not args.dry_run:
         subprocess.run(["git", "fetch", "--prune", "--", remote], check=True)
