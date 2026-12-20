@@ -75,7 +75,7 @@ set guicursor=
 set inccommand=nosplit
 set omnifunc=v:lua.vim.lsp.omnifunc
 
-autocmd TextYankPost * lua vim.highlight.on_yank {higroup="IncSearch", timeout=150, on_visual=true}
+autocmd TextYankPost * lua vim.hl.hl_op {higroup="IncSearch", timeout=150, on_visual=true}
 
 nnoremap <silent> gd <cmd>lua vim.lsp.buf.definition()<CR>
 " TODO: Testing these out, better mappings needed
