@@ -1,5 +1,25 @@
 #!/bin/bash
 
+if [[ ${1:-} != --local && -S "$HOME/.ssh/appearance.sock" ]]; then
+  if appearance=$(python3 - "$HOME/.ssh/appearance.sock" 2>/dev/null <<'PY'
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(0.25)
+    connection.connect(sys.argv[1])
+    with connection.makefile("rb") as reply:
+        appearance = reply.readline(7).rstrip(b"\n")
+    if appearance not in (b"dark", b"light"):
+        sys.exit(1)
+    sys.stdout.buffer.write(appearance)
+PY
+  ); then
+    printf '%s' "$appearance"
+    exit 0
+  fi
+fi
+
 if [[ $OSTYPE != darwin* ]]; then
   TZ=America/Los_Angeles printf -v hour '%(%-H)T' -1
   if [[ "$hour" -ge "19" || "$hour" -lt 7 ]]; then
