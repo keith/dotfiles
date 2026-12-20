@@ -137,10 +137,10 @@ sudoers_tmp=$(mktemp)
 cat > "$sudoers_tmp" <<'EOF'
 %wheel ALL=(ALL:ALL) ALL
 
-Defaults:%sudo env_keep += "EDITOR"
-Defaults:%sudo env_keep += "SUDO_EDITOR"
-Defaults:%sudo env_keep += "PATH"
-Defaults:%sudo !secure_path
+Defaults:%wheel env_keep += "EDITOR"
+Defaults:%wheel env_keep += "SUDO_EDITOR"
+Defaults:%wheel env_keep += "PATH"
+Defaults:%wheel !secure_path
 EOF
 sudo visudo -cf "$sudoers_tmp"
 # NOTE: Can't have '.' in the file name
