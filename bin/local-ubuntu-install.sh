@@ -4,10 +4,21 @@ set -euo pipefail
 
 # NOTE: This script probably assumes you've already run `ubuntu-default-install.sh`
 
+(
+  repo="https://pkgs.tailscale.com/stable/ubuntu/$(lsb_release -cs)"
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf -- "$tmpdir"' EXIT
+  curl -fsSL "$repo.noarmor.gpg" -o "$tmpdir/keyring.gpg"
+  curl -fsSL "$repo.tailscale-keyring.list" -o "$tmpdir/tailscale.list"
+  sudo install -m 0644 "$tmpdir/keyring.gpg" /usr/share/keyrings/tailscale-archive-keyring.gpg
+  sudo install -m 0644 "$tmpdir/tailscale.list" /etc/apt/sources.list.d/tailscale.list
+)
+sudo apt-get update
 sudo apt-get install -y \
   avahi-daemon \
   lm-sensors \
   nmap \
+  tailscale \
   unattended-upgrades
 
 cat <<'EOF' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades
@@ -59,3 +70,4 @@ sudo rm -f /etc/update-motd.d/00-header
 sudo rm -f /etc/update-motd.d/10-help-text
 
 "$(dirname -- "${BASH_SOURCE[0]}")/local-ufw-setup.sh"
+"$(dirname -- "${BASH_SOURCE[0]}")/local-tailscale-setup.sh"

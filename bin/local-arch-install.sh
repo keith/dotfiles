@@ -59,6 +59,7 @@ packages=(
   strace
   stylua
   sudo
+  tailscale
   tmux
   tokei
   tree
@@ -167,3 +168,4 @@ aur_packages=(
 yay -S "${aur_packages[@]}" --needed
 
 "$(dirname -- "${BASH_SOURCE[0]}")/local-ufw-setup.sh"
+"$(dirname -- "${BASH_SOURCE[0]}")/local-tailscale-setup.sh"
