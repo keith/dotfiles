@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import hashlib
+import json
+import signal
+import sys
+import tarfile
+from datetime import datetime, timezone
+from typing import Any, Iterable
+
+
+CHUNK_SIZE = 1024 * 1024
+
+
+TYPE_NAMES = {
+    tarfile.REGTYPE: "file",
+    tarfile.AREGTYPE: "file",
+    tarfile.LNKTYPE: "hardlink",
+    tarfile.SYMTYPE: "symlink",
+    tarfile.CHRTYPE: "character-device",
+    tarfile.BLKTYPE: "block-device",
+    tarfile.DIRTYPE: "directory",
+    tarfile.FIFOTYPE: "fifo",
+    tarfile.CONTTYPE: "contiguous-file",
+    tarfile.GNUTYPE_LONGNAME: "gnu-longname",
+    tarfile.GNUTYPE_LONGLINK: "gnu-longlink",
+    tarfile.GNUTYPE_SPARSE: "gnu-sparse-file",
+    tarfile.XHDTYPE: "pax-extended-header",
+    tarfile.XGLTYPE: "pax-global-header",
+    tarfile.SOLARIS_XHDTYPE: "solaris-extended-header",
+}
+
+
+def json_repr(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=True, sort_keys=True)
+
+
+def format_time(value: int | float) -> str:
+    try:
+        utc = datetime.fromtimestamp(value, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return repr(value)
+
+    iso = utc.isoformat().replace("+00:00", "Z")
+    return f"{value!r} ({iso})"
+
+
+def type_name(tar_info: tarfile.TarInfo) -> str:
+    raw_type = tar_info.type
+    known = TYPE_NAMES.get(raw_type)
+    if known is not None:
+        return f"{known} ({raw_type!r})"
+    return f"unknown ({raw_type!r})"
+
+
+def format_entry(tar_info: tarfile.TarInfo, content_hash: str | None) -> list[str]:
+    lines = [
+        f"entry: {json_repr(tar_info.name)}\n",
+        f"  type: {type_name(tar_info)}\n",
+        f"  mode: {tar_info.mode:#06o}\n",
+        f"  uid: {tar_info.uid}\n",
+        f"  gid: {tar_info.gid}\n",
+        f"  uname: {json_repr(tar_info.uname)}\n",
+        f"  gname: {json_repr(tar_info.gname)}\n",
+        f"  size: {tar_info.size}\n",
+        f"  mtime: {format_time(tar_info.mtime)}\n",
+        f"  linkname: {json_repr(tar_info.linkname)}\n",
+        f"  devmajor: {tar_info.devmajor}\n",
+        f"  devminor: {tar_info.devminor}\n",
+        f"  pax_headers: {json_repr(tar_info.pax_headers)}\n",
+    ]
+
+    if content_hash is not None:
+        lines.append(f"  sha256: {content_hash}\n")
+
+    lines.append("\n")
+    return lines
+
+
+def sha256_fileobj(fileobj: Any) -> str:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: fileobj.read(CHUNK_SIZE), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def tar_manifest(path: str) -> list[str]:
+    lines: list[str] = []
+    with tarfile.open(path, "r|*") as tar:
+        for tar_info in tar:
+            content_hash = None
+            if tar_info.isfile():
+                extracted = tar.extractfile(tar_info)
+                if extracted is None:
+                    raise tarfile.TarError(
+                        f"could not read file entry {tar_info.name!r}"
+                    )
+                with extracted:
+                    content_hash = sha256_fileobj(extracted)
+
+            lines.extend(format_entry(tar_info, content_hash))
+
+    return lines
+
+
+def unified_diff(left: str, right: str) -> Iterable[str]:
+    left_manifest = tar_manifest(left)
+    right_manifest = tar_manifest(right)
+    return difflib.unified_diff(
+        left_manifest,
+        right_manifest,
+        fromfile=left,
+        tofile=right,
+        lineterm="",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Diff tar entries, regular-file contents, and tar metadata."
+    )
+    parser.add_argument("left", help="first tar archive")
+    parser.add_argument("right", help="second tar archive")
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+
+    try:
+        found_difference = False
+        for line in unified_diff(args.left, args.right):
+            found_difference = True
+            sys.stdout.write(line)
+            if not line.endswith("\n"):
+                sys.stdout.write("\n")
+    except (OSError, tarfile.TarError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+
+    return 1 if found_difference else 0
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    sys.exit(main())
